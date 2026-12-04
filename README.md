@@ -1,56 +1,89 @@
-# undervisited-radar-20261204
+# Undervisited Radar: Rank the Next Roblox Breakout
 
-[![make.fun · u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-[![make.fun · rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/xuqian193/undervisited-radar-20261204/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-[![make.fun · reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/xuqian193/undervisited-radar-20261204/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-
-A forecaster for the [make.fun bounty "Undervisited Radar: Rank the Next Roblox Breakout"](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4) ($500 prize pool). It reads one snapshot of Roblox game records and writes a ranked shortlist of the games under 25,000 total visits most likely to pass 100,000 visits within the next 30 days.
-
-## Results (kit practice set, `grade-local`, process driver)
-
-| Case | Type | Score | Bar 0.4 |
-| --- | --- | --- | --- |
-| ex1 | brief example | 1.00 | pass |
-| p01 | quiet | 0.00 | fail |
-| p02 | quiet | 0.30 | fail |
-| p03 | quiet | 0.77 | pass |
-| p04 | normal | 0.58 | pass |
-| p05 | normal | 0.49 | pass |
-| p06 | normal | 0.42 | pass |
-| p07 | viral | 0.54 | pass |
-| p08 | viral | 0.94 | pass |
-| p09 | viral | 0.69 | pass |
-| p10–p12 | no breakout | 1.00 | pass |
-
-**84 / 100 dev points** (10 of 12 practice snapshots pass, plus the example). Leave-one-snapshot-out validation of the same model and pick rule: 10/12 pass, 80/96 points. L1 regrade reproduced byte for byte; two runs write identical bytes.
-
-## Method
-
-A logistic-regression forecaster with 21 features, fitted on the kit's 12 practice snapshots (whose reference files carry every game's true 30-day outcome). The features measure sustained growth (log-linear slope of daily visits, shrunk to zero for new launches with only a few days of history), the spike trap (a single huge day that recent days never repeat is heavily penalised — in the practice set such games broke out 0 times out of 136), staying power (favourite share and session length), the gap between what a game still needs (100,000 − visits) and its current daily level, and the platform drift of the week.
-
-Two decisions the data forced:
-
-- **The list length follows the week.** Quiet weeks have 2–4 breakouts, so picking 10 dilutes the score below the bar; viral weeks have 11–18, so all 10 slots are used. The week type is read off the big games' median 7-day visit ratio (no-breakout ≈ 0.84–0.87, quiet ≈ 0.92–0.97, normal ≈ 1.00, viral ≈ 1.20–1.25): below 0.90 the program submits an empty list.
-- **Growth does not persist exponentially.** The median growing game keeps only ~1.5× its recent daily level over the next 30 days, so the model scores the gap to 100k at the current level instead of extrapolating an exponential curve (a raw projection was dominated by false positives).
-
-Simple baselines on the same 12 practice snapshots (bar 0.4): ranking by slope 40/96 points, always-10 by slope 32/96, ranking by recent level 24/96, ranking by favourite rate 24/96 — the model scores 80/96.
-
-Known weakness: 2-breakout quiet weeks are fragile — p01 misses both breakouts (one is a 3-day-old game whose first days decline, ranking 4th; the other ranks 5th, just outside the top-3 list). Even a top-5 list would score only ~0.28, below the 0.4 bar, so no list-length change rescues it. Some breakouts are unknowable in principle: games flat at the snapshot that only start rising in the following 30 days.
+A forecaster for the make.fun bounty
+`u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4` ($500).
+It reads one snapshot of Roblox game records and writes a ranked shortlist
+of the games under 25,000 visits most likely to pass 100,000 visits within
+the following 30 days.
 
 ## Running it
 
-The harness runs `node main.ts` with `MAKEFUN_INPUT_DIR` (default `/input`, holding one `<id>.in` file) and `MAKEFUN_OUTPUT_DIR` (default `/output`). The program writes `<id>.out` as `{"ranked": [...]}`. Locally:
+Node 22, no dependencies, no network, deterministic. The harness mounts one
+snapshot per run:
 
-```
-mkdir -p /tmp/in /tmp/out
-cp <snapshot>.in /tmp/in/
-MAKEFUN_INPUT_DIR=/tmp/in MAKEFUN_OUTPUT_DIR=/tmp/out node main.ts
-cat /tmp/out/*.out
+```sh
+MAKEFUN_INPUT_DIR=/input MAKEFUN_OUTPUT_DIR=/output node main.ts
 ```
 
-It is deterministic (no randomness, no network, no clock) and runs in milliseconds on a 340-game snapshot, far inside the 2-second per-case cap.
+Every `*.in` file in the input directory gets a matching `*.out` file with
+`{"ranked": ["g123", ...]}` — at most 10 ids, or an empty list when the week
+looks like one where nothing breaks out. A single case runs in well under
+0.1 s (the cap is 2 s).
+
+## How it works
+
+The hidden snapshots are simulated weeks of four kinds — quiet (2–4
+breakouts), normal (4–8), viral (11–18) and none — and the kind of week is
+visible in the data before any game is ranked.
+
+**Week type from platform drift.** For the big games (25,000+ visits, which
+can never be picked), take the median of second-half / first-half daily
+visits. On the kit's 12 practice snapshots this separates the week kinds
+cleanly: no-breakout weeks 0.84–0.87, quiet 0.92–0.97, normal ~1.00, viral
+1.20–1.25. The list length follows the drift: under 0.90 the answer is an
+empty list (in a week where nothing breaks out, any pick scores 0); under
+0.985 the top 3; under 1.10 the top 6; otherwise the top 10. Short lists in
+quiet weeks matter — with only 2–4 breakouts, extra picks dilute the score
+faster than they add hits.
+
+**Ranking: a 21-feature logistic regression**, fitted on all 12 practice
+snapshots (2,300 eligible games, 71 breakouts; fitting code in `fit.py`).
+The features are the game's current level (mean of its active days only,
+so a new launch is not diluted by pre-release zeros), a clipped log-linear
+growth slope shrunk toward zero for short histories, the last-7-day slope,
+favourite share, session length, log days since release, a new-launch flag,
+rise consistency, last-day and max-day shares, a burst term, the platform
+drift, the gap between what is still needed (100,000 − visits) and 30 days
+at the current level, log visits, recent momentum (last-3 / last-7 days),
+and interactions of slope with favourites, session length, history length
+and level. Two things the practice data taught us:
+
+- Growth does not compound. A raw exponential projection explodes and is
+  dominated by false positives, so the model scores the gap to 100k at the
+  current level instead of extrapolating the slope.
+- Single-day spikes are a trap. An established game whose slope is high
+  only because of one spike day that already faded never broke out
+  (0 of 223 such games in the practice set). Those games are excluded
+  outright: slope ≥ 0.08 with the last day under half the max day, or a max
+  day ≥ 1.5× the second-biggest day with the last day under 0.9× the max.
+  Genuine growers repeat their best day or are still sitting on it.
+
+Some breakouts are unknowable — games flat at the snapshot that only start
+rising in the 30 days after it. The model does not chase them.
+
+## Validation (measured on this code)
+
+- `makefun grade-local` (process driver) on the kit's 13 public examples:
+  **84/100, 11 of 13 cases pass**, L1 regrade reproduced byte for byte.
+  Per case: ex1 1.00, p03 0.77, p04 0.49, p05 0.49, p06 0.54, p07 0.57,
+  p08 0.86, p09 0.69, p10–p12 1.00 (empty lists); p01 0.00 and p02 0.23
+  fail. Both failures are 2-breakout quiet weeks, where one miss costs the
+  case — the same known weakness as the model's leave-one-out run.
+- Leave-one-snapshot-out (refit on 11 snapshots, tested on the held-out
+  one, same pick rule; per-case table in `loso.json`, produced by running
+  `fit.py`): **10 of 12 pass, 80/96 points** (p01 0.00, p02 0.23, p03 0.77,
+  p04 0.60, p05 0.49, p06 0.54, p07 0.54, p08 0.85, p09 0.65, p10–p12 1.00).
+- Simple baselines on the same 12 snapshots pass far fewer cases (recent
+  level 3/12, favourite rate 3/12 — see `baselines.out`).
+- Two runs over the same inputs write byte-identical outputs.
 
 ## Files
 
-- `main.ts` — the entry (hand-written; the fitted coefficients are constants in the file)
-- `README.md`, `LICENSE` — this file and the MIT license
+- `main.ts` — the entry, hand-written; the fitted constants are embedded.
+- `fit.py` — the fitting and leave-one-out evaluation code that produced
+  those constants (development only, not part of the entry). Running it
+  regenerates `weights.json` (the fitted MU/SD/W/intercept) and `loso.json`
+  (the leave-one-out per-case scores).
+- `MODEL-NOTES.md` — research notes: what the practice data showed.
+  (Records the previous round's fit; see its addendum.)
+- `LICENSE`, `.gitignore` — as supplied.
